@@ -48,6 +48,7 @@ from sklearn.metrics.pairwise import pairwise_distances
 
 to compute distances between 2 sets of samples.
 """
+
 import numpy as np
 import pandas as pd
 
@@ -59,6 +60,8 @@ from sklearn.model_selection import BaseCrossValidator
 from sklearn.utils.validation import check_is_fitted
 from sklearn.utils.validation import validate_data
 from sklearn.metrics.pairwise import pairwise_distances
+
+from sklearn.utils.multiclass import check_classification_targets
 
 
 class KNearestNeighbors(ClassifierMixin, BaseEstimator):
@@ -82,6 +85,15 @@ class KNearestNeighbors(ClassifierMixin, BaseEstimator):
         self : instance of KNearestNeighbors
             The current instance of the classifier
         """
+        X, y = validate_data(self, X, y, reset=True)
+
+        # checking if y is discrete: (continuous values are not allowed!!)
+        check_classification_targets(y)
+
+        self.X_ = X
+        self.y_ = y
+        self.classes_ = np.unique(y)
+
         return self
 
     def predict(self, X):
@@ -97,8 +109,27 @@ class KNearestNeighbors(ClassifierMixin, BaseEstimator):
         y : ndarray, shape (n_test_samples,)
             Predicted class labels for each test data sample.
         """
-        y_pred = np.zeros(X.shape[0])
-        return y_pred
+        # I check if the model was fitted
+        check_is_fitted(self)
+        X = validate_data(self, X, reset=False)
+
+        distances = pairwise_distances(X, self.X_)
+
+        # we define the prediction for a given point as the majority class
+        # among its k nearest neighbors
+        closest_indices = np.argsort(distances, axis=1)[:, : self.n_neighbors]
+        neigh_labels = self.y_[closest_indices]
+
+        y_pred = []
+        # one row corresponds to one sample to predict
+        # that row contains the labels of the k nearest neighbors
+        # to consider for the prediction
+        for row in neigh_labels:
+            classes, counts = np.unique(row, return_counts=True)
+            majority_class = classes[np.argmax(counts)]
+            y_pred.append(majority_class)
+
+        return np.array(y_pred)
 
     def score(self, X, y):
         """Calculate the score of the prediction.
@@ -115,7 +146,10 @@ class KNearestNeighbors(ClassifierMixin, BaseEstimator):
         score : float
             Accuracy of the model computed for the (X, y) pairs.
         """
-        return 0.
+        y_pred = self.predict(X)
+        return np.mean(
+            y_pred == y
+        )  # accuracy = correct predictions / total predictions
 
 
 class MonthlySplit(BaseCrossValidator):
@@ -134,7 +168,7 @@ class MonthlySplit(BaseCrossValidator):
         To use the index as column just set `time_col` to `'index'`.
     """
 
-    def __init__(self, time_col='index'):  # noqa: D107
+    def __init__(self, time_col="index"):  # noqa: D107
         self.time_col = time_col
 
     def get_n_splits(self, X, y=None, groups=None):
@@ -155,7 +189,41 @@ class MonthlySplit(BaseCrossValidator):
         n_splits : int
             The number of splits.
         """
-        return 0
+
+        # trying to get the date column (checking if it is the index
+        # or a specific column)
+        if self.time_col == "index":
+            dates = X.index
+        else:
+            # if X is a Series and time_col is not index, it doesn't
+            # make sense (!)
+            if isinstance(X, pd.Series):
+                # if X is a Series, it has no columns
+                # the only valid "column" is the index
+                dates = X.index
+            else:
+                # grabbing the specific column
+                dates = X[self.time_col]
+
+        # VALIDATION: it is needed to check if the column actually
+        # contains dates. If not -> error
+        if not pd.api.types.is_datetime64_any_dtype(dates):
+            raise ValueError("Variable must be a datetime type.")
+
+        # to detect if we use .dt Series or DatetimeIndex
+        # converting the precise dates (timestamps) to months (to form
+        # buckets)
+        if isinstance(dates, pd.Series):
+            months = dates.dt.to_period("M")
+        else:
+            months = dates.to_period("M")
+
+        # counting how many unique months we have in the data
+        unique_months = months.nunique()
+        # with 5 months, we can do 4 splits (train on month 1, test on
+        # month 2; train on month 2, test on month 3; etc)
+        # it's 4 transitions between months
+        return max(0, unique_months - 1)
 
     def split(self, X, y, groups=None):
         """Generate indices to split data into training and test set.
@@ -178,11 +246,35 @@ class MonthlySplit(BaseCrossValidator):
             The testing set indices for that split.
         """
 
-        n_samples = X.shape[0]
-        n_splits = self.get_n_splits(X, y, groups)
-        for i in range(n_splits):
-            idx_train = range(n_samples)
-            idx_test = range(n_samples)
-            yield (
-                idx_train, idx_test
-            )
+        # extracting and validating dates
+        if self.time_col == "index":
+            dates = X.index
+        else:
+            if isinstance(X, pd.Series):
+                dates = X.index
+            else:
+                dates = X[self.time_col]
+
+        if not pd.api.types.is_datetime64_any_dtype(dates):
+            raise ValueError("Variable must be a datetime type.")
+
+        # converting dates to month periods
+        if isinstance(dates, pd.Series):
+            months = dates.dt.to_period("M")  # pd.Series
+        else:
+            months = dates.to_period("M")  # pd.Index
+
+        # sorting months chronologically
+        unique_months = np.sort(months.unique())
+
+        # here we define the current month = train month and
+        # next month = test month.
+        # we yield the indices corresponding to these months
+        for i in range(len(unique_months) - 1):
+            train_month = unique_months[i]
+            test_month = unique_months[i + 1]
+
+            idx_train = np.where(months == train_month)[0]
+            idx_test = np.where(months == test_month)[0]
+
+            yield idx_train, idx_test
