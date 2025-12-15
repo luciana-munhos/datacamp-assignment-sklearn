@@ -189,7 +189,6 @@ class MonthlySplit(BaseCrossValidator):
         n_splits : int
             The number of splits.
         """
-
         # trying to get the date column (checking if it is the index
         # or a specific column)
         if self.time_col == "index":
@@ -245,7 +244,6 @@ class MonthlySplit(BaseCrossValidator):
         idx_test : ndarray
             The testing set indices for that split.
         """
-
         # extracting and validating dates
         if self.time_col == "index":
             dates = X.index
